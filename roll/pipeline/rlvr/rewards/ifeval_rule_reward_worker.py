@@ -109,13 +109,13 @@ def verify_keyword_frequency(text, word, N):
     """
     # 将文本转换为小写，使搜索不区分大小写
     text = text.lower()
-    word = word.lower()
+    keyword = word.lower()
 
     # 使用正则表达式匹配单词边界，将文本切分为单词列表
     words = re.findall(r"\b\w+\b", text)
 
     # 统计实际出现次数（精确匹配关键字）
-    actual_count = sum(1 for word in words if word == word)
+    actual_count = sum(1 for word in words if word == keyword)
 
     # 检查实际出现次数是否等于期望的 N 次
     constraint_met = actual_count == N
@@ -155,8 +155,10 @@ def validate_response_language(text, language):
     """
     Reference implementation from: https://github.com/allenai/open-instruct/blob/main/open_instruct/if_functions.py
     """
-    from langdetect import detect
+    from langdetect import DetectorFactory, detect
 
+    # langdetect 默认带随机性，固定种子保证同一文本得到同一奖励
+    DetectorFactory.seed = 0
     # 检测文本的语言
     detected_language = detect(text)
     # 检查检测到的语言是否与预期语言相符
@@ -215,8 +217,8 @@ def verify_sentence_constraint(text: str, N: int, quantifier: str) -> bool:
     """
     Reference implementation from: https://github.com/allenai/open-instruct/blob/main/open_instruct/if_functions.py
     """
-    # 使用正则表达式根据句号或问号后的空格拆分文本为句子列表
-    sentences = re.split(r"(?<!\w\.\w.)(?<![A-Z][a-z]\.)(?<=\.|\?)\s", text)
+    # 使用正则表达式根据句号、问号或感叹号后的空格拆分文本为句子列表
+    sentences = re.split(r"(?<!\w\.\w.)(?<![A-Z][a-z]\.)(?<=\.|\?|!)\s", text)
 
     # 统计实际句子数量
     actual_count = len(sentences)
@@ -316,10 +318,7 @@ def validate_choice(text: str, options: list) -> bool:
     """
     Reference implementation from: https://github.com/allenai/open-instruct/blob/main/open_instruct/if_functions.py
     """
-    for option in options:
-        if text in option:
-            return True
-    return False
+    return any(option in text for option in options)
 
 
 # 高亮区域数量验证：回答中必须至少高亮 {N} 个区域，使用 markdown 格式，比如 *highlighted section*
@@ -358,7 +357,7 @@ def validate_json_format(text: str) -> bool:
     """
     try:
         json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return True
 
@@ -419,7 +418,7 @@ def validate_frequency_capital_words(text: str, N: int, quantifier: str) -> bool
     if quantifier == "at least":
         return len(words) >= N
     elif quantifier == "around":
-        return len(words) == N
+        return abs(len(words) - N) <= max(round(N * 0.1), 1)
     elif quantifier == "at most":
         return len(words) <= N
     else:
