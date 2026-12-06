@@ -213,19 +213,19 @@ class MessageTracker:
         """
         return convert_list_content_str([msg], parse_tool_call_parameter_to_dict=True)[0]
 
-    def tokenize_single_message(
+    def tokenize_messages(
         self,
-        msg: dict,
+        msgs: List[dict],
         add_generation_prompt: bool = False,
         tools: Optional[List[dict]] = None,
     ) -> List[int]:
-        """Tokenize a single message using dummy prefix + slice."""
-        prepared_msg = self.prepare_message_for_tokenize(msg)
+        """Tokenize one message, or a run of consecutive tool messages, using dummy prefix + slice."""
+        prepared_msgs = [self.prepare_message_for_tokenize(msg) for msg in msgs]
 
-        if msg["role"] == "system":
+        if msgs[0]["role"] == "system":
             # System messages: tokenize directly
             return self.tokenizer.apply_chat_template(
-                [prepared_msg],
+                prepared_msgs,
                 tokenize=True,
                 add_generation_prompt=False,
                 tools=tools,
@@ -236,7 +236,7 @@ class MessageTracker:
             # user/tool/assistant: dummy prefix + slice
             self.ensure_base_offset()
             full_ids = self.tokenizer.apply_chat_template(
-                [*self.base_chat_history, prepared_msg],
+                [*self.base_chat_history, *prepared_msgs],
                 tokenize=True,
                 add_generation_prompt=add_generation_prompt,
                 tools=tools,
@@ -281,29 +281,39 @@ class MessageTracker:
                 f"but last step had {self.last_recorded_msg_count} msgs"
             )
 
-        # 4. Tokenize new messages
+        # 4. Tokenize new messages. Chat templates such as Qwen's put the responses of
+        # parallel tool calls into one user turn, so a run of consecutive tool messages is
+        # tokenized together and its token_ids are stored on the first message of the run.
         new_msgs = unified_msgs[pre_msg_length:]
-        for i, msg in enumerate(new_msgs):
-            msg_idx = pre_msg_length + i
-            is_last = (msg_idx == len(unified_msgs) - 1)
+        i = 0
+        while i < len(new_msgs):
+            group_end = i + 1
+            if new_msgs[i]["role"] == "tool":
+                while group_end < len(new_msgs) and new_msgs[group_end]["role"] == "tool":
+                    group_end += 1
+            group = new_msgs[i:group_end]
+            is_last = (pre_msg_length + group_end == len(unified_msgs))
 
-            if msg["role"] == "assistant":
+            if group[0]["role"] == "assistant":
                 logger.warning(
-                    f"Assistant message at index {msg_idx} being tokenized "
+                    f"Assistant message at index {pre_msg_length + i} being tokenized "
                     f"(normally should come from record_response)"
                 )
 
-            token_ids = self.tokenize_single_message(
-                msg,
+            token_ids = self.tokenize_messages(
+                group,
                 add_generation_prompt=(add_generation_prompt and is_last),
                 tools=self.tools,
             )
 
-            item = MessageItem(index=msg_idx, message=msg, token_ids=token_ids)
-            cur_hash = compute_message_hash(msg_idx, msg, pre_hash)
-            self.msg_item_dict[cur_hash] = item
-            self.prev_hash_dict[cur_hash] = pre_hash
-            pre_hash = cur_hash
+            for j, msg in enumerate(group):
+                msg_idx = pre_msg_length + i + j
+                item = MessageItem(index=msg_idx, message=msg, token_ids=token_ids if j == 0 else [])
+                cur_hash = compute_message_hash(msg_idx, msg, pre_hash)
+                self.msg_item_dict[cur_hash] = item
+                self.prev_hash_dict[cur_hash] = pre_hash
+                pre_hash = cur_hash
+            i = group_end
 
         # Cache pre_hash for record_response
         self.current_pre_hash = pre_hash
