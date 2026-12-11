@@ -1,0 +1,63 @@
+name: ROLL base refresh validation
+on:
+  push:
+    branches: [ci/roll-base-refresh-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+        suite: [message-tracker, rule-checkers]
+        include:
+          - suite: message-tracker
+            candidate: a414c0f06c046557458cfaf7abad4ed8c2338aad
+            runner: run_message_tracker.py
+            tests: tests/agentic/env_manager/test_message_tracker.py
+          - suite: rule-checkers
+            candidate: d701f66e499922ae6b66a22ae94e64b2c99f2666
+            runner: run_rule_checkers.py
+            tests: tests/pipeline/test_ifeval_rule_functions.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: validation
+      - uses: actions/checkout@v4
+        with:
+          repository: alibaba/ROLL
+          ref: 344f0838734a18def8f60a27e4b965b63cca9afe
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: Frank1E666/ROLL
+          ref: ${{ matrix.candidate }}
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install isolated CPU test dependencies
+        run: python -m pip install pytest==8.4.2 pydantic==2.12.5 nltk==3.9.1 langdetect==1.0.9 codetiming==1.4.0 tqdm==4.67.1
+      - name: Reproduce regressions on new upstream base
+        run: >-
+          python validation/.github/scripts/${{ matrix.runner }}
+          --repo baseline --tests candidate/${{ matrix.tests }}
+          --expected-head 344f0838734a18def8f60a27e4b965b63cca9afe
+          --junit evidence/baseline.xml --expect-fail
+      - name: Validate unchanged patch on new base
+        if: ${{ !cancelled() }}
+        run: >-
+          python validation/.github/scripts/${{ matrix.runner }}
+          --repo candidate --tests candidate/${{ matrix.tests }}
+          --expected-head ${{ matrix.candidate }}
+          --junit evidence/candidate.xml --expect-pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-py${{ matrix.python }}
+          path: evidence/
+          if-no-files-found: error
